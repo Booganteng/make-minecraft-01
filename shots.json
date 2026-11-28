@@ -1,6 +1,6 @@
 [
   { "name": "1-title.jpg", "query": "?shot=title&seed=7" },
-  { "name": "2-watchtower.jpg", "query": "?shot=play&seed=7" },
+  { "name": "2-watchtower.jpg", "query": "?shot=cover&seed=7" },
   { "name": "3-workbench.jpg", "query": "?shot=craft&seed=7" },
   { "name": "4-sunforge.jpg", "query": "?shot=win&seed=7" }
 ]
