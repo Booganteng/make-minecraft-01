@@ -11,12 +11,20 @@ export function createRandom(seed) {
   };
 }
 
-/** An integer in [min, max]. */
+/** An integer in [min, max], tolerant of reversed or fractional bounds. */
 export function intBetween(random, min, max) {
-  return min + Math.floor(random() * (max - min + 1));
+  const lo = Math.ceil(Math.min(min, max));
+  const hi = Math.floor(Math.max(min, max));
+  if (hi < lo) return lo;
+  return lo + Math.floor(random() * (hi - lo + 1));
 }
 
-/** One element of a list. */
+/** One element of a list (undefined for an empty list). */
 export function pick(random, list) {
-  return list[Math.floor(random() * list.length)];
+  return list.length ? list[Math.floor(random() * list.length)] : undefined;
+}
+
+/** A weighted coin: true `p` of the time, p in [0, 1]. */
+export function chance(random, p) {
+  return random() < p;
 }

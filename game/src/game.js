@@ -2,12 +2,13 @@
 // the hollows that come with the dark, and how a run ends. One step advances time, the keeper, the
 // creatures, mining, building and the Sunforge; nothing here draws.
 import {
-  BLOCKS, FORGE, HOTBAR, LANTERN, PLAYER, RECIPES, SUNSTONES, TILE, VIEW,
+  BLOCKS, FORGE, HOTBAR, LANTERN, MAX_PARTICLES, PLAYER, RECIPES, SUNSTONES, TILE, VIEW,
 } from './config.js';
 import { createWorld } from './world.js';
 import { createPlayer } from './player.js';
 import { createHollows } from './hollows.js';
 import { cycleInfo } from './daynight.js';
+import { chance } from './random.js';
 import { BLOCK_BY_KEY, addTo, canCraft, countOf, craft, createInventory, itemName, takeFrom } from './crafting.js';
 
 export const MODE_TITLE = 'title';
@@ -140,7 +141,8 @@ export function createGame(random) {
   }
 
   function spawnParticles(x, y, color, n, spread, life) {
-    for (let i = 0; i < n; i += 1) {
+    const room = MAX_PARTICLES - run.particles.length;
+    for (let i = 0; i < Math.min(n, room); i += 1) {
       const angle = Math.random() * Math.PI * 2;
       run.particles.push({
         id: rid(),
@@ -251,7 +253,7 @@ export function createGame(random) {
       addLight(cx, cy, BLOCKS[id].light, 'lantern');
       note('A lantern burns. The dark keeps its distance.');
     }
-    if (run.inventory[key] === 0 && key === HOTBAR[run.slot]) {
+    if (countOf(run.inventory, key) === 0 && key === HOTBAR[run.slot]) {
       for (let i = 0; i < HOTBAR.length; i += 1) {
         if (countOf(run.inventory, HOTBAR[i]) > 0) {
           run.slot = i;
@@ -295,7 +297,7 @@ export function createGame(random) {
 
   function damagePlayer(amount, sourceX) {
     if (run.invuln > 0 || run.mode !== MODE_PLAY) return;
-    run.hp = Math.max(0, run.hp - amount);
+    run.hp = Math.max(0, run.hp - Math.max(1, Math.round(amount)));
     run.invuln = 0.75;
     run.hurt = 0.5;
     sound('hurt');
@@ -310,9 +312,10 @@ export function createGame(random) {
   }
 
   function spawnNightHollow() {
-    const side = random() < 0.5 ? -1 : 1;
+    const side = chance(random, 0.5) ? -1 : 1;
     const px = player.centerX();
-    const x = Math.max(3, Math.min(world.width - 4, px + side * (15 + random() * 7)));
+    // A whole column: the world grid is indexed by integer cells, never fractions.
+    const x = Math.round(Math.max(3, Math.min(world.width - 4, px + side * (15 + random() * 7))));
     // Prefer a floor at the keeper's own depth (a cave), else the surface above.
     const feetRow = Math.floor(player.body.y + PLAYER.height);
     let feetY = null;

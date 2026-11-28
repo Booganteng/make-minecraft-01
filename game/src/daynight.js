@@ -24,7 +24,8 @@ export function cycleInfo(clock) {
 
   const dayProgress = Math.min(1, c / DAY);
   const nightProgress = isNight ? (c - DAY) / NIGHT : 0;
-  const p = isNight ? nightProgress : dayProgress;
+  const phaseProgress = isNight ? nightProgress : dayProgress;
+  const p = phaseProgress;
   const arcX = VIEW.width * (0.12 + p * 0.76);
   const arcY = VIEW.height * 0.5 - Math.sin(Math.PI * p) * VIEW.height * 0.42;
   const secondsLeft = isNight ? CYCLE - c : DAY - c;
@@ -34,6 +35,8 @@ export function cycleInfo(clock) {
     isNight,
     darkness,
     light: 1 - darkness,
+    /** How far through the current day or night, 0 to 1; the HUD clock reads this. */
+    phaseProgress,
     label,
     secondsLeft,
     sun: { x: arcX, y: arcY },

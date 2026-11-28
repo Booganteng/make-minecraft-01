@@ -40,6 +40,7 @@ export function addTo(inv, key, amount = 1) {
 }
 
 export function takeFrom(inv, key, amount = 1) {
+  if (amount <= 0) return true;
   if ((inv[key] ?? 0) < amount) return false;
   inv[key] -= amount;
   if (inv[key] <= 0) delete inv[key];

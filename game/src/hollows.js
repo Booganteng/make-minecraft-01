@@ -74,15 +74,19 @@ export function createHollows(world, random) {
       } else if (dist < HOLLOW.reach) {
         move = Math.abs(dx) > 0.6 ? Math.sign(dx) : 0;
       }
-      h.vx = move * HOLLOW.speed;
+      // Keep a little room between walkers so a pack doesn't merge into one dark blob.
+      let shove = 0;
+      for (const other of list) {
+        if (other === h) continue;
+        if (Math.abs(other.x - h.x) < 0.62 && Math.abs(other.y - h.y) < 0.9) shove += h.x <= other.x ? -1 : 1;
+      }
+      h.vx = move * HOLLOW.speed + Math.sign(shove) * 0.9;
       if (move !== 0) h.facing = move > 0 ? 1 : -1;
       if (h.onGround && move !== 0) {
         const aheadX = Math.floor(h.x + HOLLOW.width / 2 + move * 0.6);
         const footY = Math.floor(h.y + HOLLOW.height - 0.15);
         if (world.solid(aheadX, footY) || (dy < -1.2 && world.solid(aheadX, Math.floor(h.y)))) h.vy = -10.5;
-        if (!world.solid(aheadX, footY + 1) && !world.solid(aheadX, footY + 2)) {
-          // A drop ahead: walk off and fall rather than hang on the edge.
-        }
+        // A drop ahead needs no special case: gravity walks them off the edge.
       }
       h.vy = Math.min(h.vy + 30 * dt, 28);
       const nx = h.x + h.vx * dt;
@@ -98,8 +102,13 @@ export function createHollows(world, random) {
         h.vy = 0;
       }
       if (dist < 1.15 && Math.abs(dy) < 1.5 && h.cooldown <= 0 && lit <= 0.05) {
-        h.cooldown = HOLLOW.attackEvery;
-        ctx.bite(HOLLOW.damage, h);
+        // Never bite through a wall: the cell midway between the two bodies must be clear.
+        const midX = Math.floor((cx + keeperX) / 2);
+        const midY = Math.floor((cy + keeperY) / 2);
+        if (!world.solid(midX, midY)) {
+          h.cooldown = HOLLOW.attackEvery;
+          ctx.bite(HOLLOW.damage, h);
+        }
       }
     }
     for (let i = list.length - 1; i >= 0; i -= 1) {

@@ -27,7 +27,11 @@ export function createInput(canvas, view) {
     if (['KeyP', 'Escape'].includes(event.code)) actions |= ACTION_PAUSE;
     if (event.code === 'KeyE') actions |= ACTION_CRAFT;
     if (event.code === 'KeyF') actions |= ACTION_USE;
-    if (/^Digit[1-9]$/.test(event.code)) slot = Number(event.code.slice(5)) - 1;
+    if (/^Digit[1-9]$/.test(event.code)) {
+      // Only the slots the hotbar actually has; 8 and 9 must not leave an empty selection.
+      const index = Number(event.code.slice(5)) - 1;
+      if (index < HOTBAR.length) slot = index;
+    }
     held.add(event.code);
     if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
   });
@@ -52,10 +56,14 @@ export function createInput(canvas, view) {
     if (event.button === 0) mouse.left = false;
     if (event.button === 2) mouse.right = false;
   });
-  canvas.addEventListener('pointerleave', () => {
+  const release = () => {
     mouse.left = false;
     mouse.right = false;
-  });
+  };
+  canvas.addEventListener('pointerleave', release);
+  // A cancelled pointer (touch scroll, pen leaving range) must not leave a button held down.
+  canvas.addEventListener('pointercancel', release);
+  window.addEventListener('pointercancel', release);
   canvas.addEventListener('wheel', (event) => {
     event.preventDefault();
     const next = (slot < 0 ? 2 : slot) + (event.deltaY > 0 ? 1 : -1);

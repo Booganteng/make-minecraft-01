@@ -44,8 +44,9 @@ export function createPlayer(world) {
 
     const nx = body.x + body.vx * dt;
     if (!blocked(nx, body.y)) body.x = nx;
-    else if (body.onGround && !blocked(nx, body.y - 1) && world.solid(Math.floor(nx) + (move > 0 ? 1 : 0), Math.floor(body.y + PLAYER.height - 0.1))) {
-      // A one-tile ledge is walked up rather than stopped dead.
+    else if (body.onGround && !blocked(nx, body.y - 1)) {
+      // A one-tile ledge is walked up rather than stopped dead. Asking whether the raised body
+      // fits at the new x keeps this symmetric for both walking directions.
       body.x = nx;
       body.y -= 1;
       state.stepUp = 1;
@@ -66,7 +67,8 @@ export function createPlayer(world) {
     state.impact = 0;
     if (!wasGround && body.onGround && state.fallPeak > 17) state.impact = state.fallPeak;
     state.fallPeak = body.onGround ? 0 : Math.max(state.fallPeak, body.vy);
-    if (blocked(body.x, body.y)) body.y -= 0.5;
+    // Step out of any cell the body ended up embedded in (a tight landing or a placed block).
+    for (let i = 0; i < 6 && blocked(body.x, body.y); i += 1) body.y -= 0.25;
     return body.onGround;
   }
 

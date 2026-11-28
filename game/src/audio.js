@@ -16,7 +16,15 @@ export function createAudio() {
     ctx = new Ctx();
     master = ctx.createGain();
     master.gain.value = 0.5;
-    master.connect(ctx.destination);
+    // Several effects can land on the same frame; a compressor keeps that from clipping.
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.knee.value = 24;
+    compressor.ratio.value = 6;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.22;
+    master.connect(compressor);
+    compressor.connect(ctx.destination);
   }
 
   function tone(freq, duration, type = 'sine', gain = 0.2, slideTo = null, delay = 0) {

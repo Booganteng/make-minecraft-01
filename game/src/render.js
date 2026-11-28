@@ -437,7 +437,7 @@ export function createRenderer(canvas) {
       const y = h.y * TILE - cam.y;
       const w = 0.8 * TILE;
       const hh = 1.45 * TILE;
-      if (x < -80 || x > VIEW.width + 80) continue;
+      if (x < -80 || x > VIEW.width + 80 || y < -120 || y > VIEW.height + 60) continue;
       const sway = Math.sin(t * 3 + h.wobble) * 2;
       g.save();
       g.fillStyle = 'rgba(0,0,0,0.3)';
@@ -479,8 +479,9 @@ export function createRenderer(canvas) {
 
   function drawParticles(game) {
     for (const p of game.run.particles) {
-      const x = p.x * TILE - cam.x;
-      const y = p.y * TILE - cam.y;
+      const x = Math.round(p.x * TILE - cam.x);
+      const y = Math.round(p.y * TILE - cam.y);
+      if (x < -16 || x > VIEW.width + 16 || y < -16 || y > VIEW.height + 16) continue;
       g.globalAlpha = Math.max(0, p.life / p.max);
       g.fillStyle = p.color;
       g.fillRect(x, y, p.size, p.size);
@@ -491,11 +492,22 @@ export function createRenderer(canvas) {
   function drawAim(game, mouse) {
     const cell = game.cellAt(mouse.x, mouse.y);
     if (!game.player.reaches(cell.x, cell.y)) return;
+    const sx = cell.x * TILE - cam.x;
+    const sy = cell.y * TILE - cam.y;
     g.strokeStyle = 'rgba(255,255,255,0.85)';
     g.lineWidth = 2;
-    g.strokeRect(cell.x * TILE - cam.x + 1, cell.y * TILE - cam.y + 1, TILE - 2, TILE - 2);
+    g.strokeRect(sx + 1, sy + 1, TILE - 2, TILE - 2);
     g.strokeStyle = 'rgba(255,255,255,0.25)';
-    g.strokeRect(cell.x * TILE - cam.x - 1, cell.y * TILE - cam.y - 1, TILE + 2, TILE + 2);
+    g.strokeRect(sx - 1, sy - 1, TILE + 2, TILE + 2);
+    // A ring fills as the block breaks, so a slow seam visibly makes progress.
+    const aim = game.run.aim;
+    if (aim.progress > 0.02 && aim.x === cell.x && aim.y === cell.y) {
+      g.strokeStyle = 'rgba(255,211,110,0.95)';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(sx + TILE / 2, sy + TILE / 2, TILE * 0.64, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, aim.progress));
+      g.stroke();
+    }
   }
 
   function punch(x, y, r, strength) {

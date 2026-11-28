@@ -96,6 +96,8 @@ export function createWorld(random) {
     for (let x = 6; x < w - 6; x += intBetween(random, 9, 16)) {
       if (Math.abs(x - state.spawnX) < 14) continue;
       if (state.surface[x] > WORLD.surface + 3 || state.surface[x] < WORLD.surface - 3) continue;
+      // Trees root in loam, never on the pale sand flats.
+      if (get(x, state.surface[x]) !== LOAM) continue;
       const trunk = intBetween(random, 3, 6);
       const base = state.surface[x] - 1;
       for (let i = 0; i < trunk; i += 1) set(x, base - i, TIMBER);

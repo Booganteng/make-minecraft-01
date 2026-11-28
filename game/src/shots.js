@@ -60,6 +60,8 @@ function buildTower(game) {
   run.inventory.sunstone = 1;
   run.inventory.ember = 2;
   run.inventory.plank = 12;
+  run.inventory.pick = 1;
+  run.inventory.blade = 1;
   run.mined = 23;
   run.placed = 19;
   run.kills = 2;

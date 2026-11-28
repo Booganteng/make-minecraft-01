@@ -2,7 +2,7 @@
 // panel, and the title, pause, victory and defeat screens. It only reads the game and paints; the
 // layout it defines for the recipe rows is also what the loop hit-tests.
 import {
-  BLOCKS, DAY, HOTBAR, ITEM_COLORS, NIGHT, PLAYER, RECIPES, SUNSTONES, VIEW,
+  BLOCKS, HOTBAR, ITEM_COLORS, PLAYER, RECIPES, SUNSTONES, VIEW,
 } from './config.js';
 import { BLOCK_BY_KEY, countOf, itemName } from './crafting.js';
 import { formatPhase } from './daynight.js';
@@ -157,8 +157,8 @@ function clockFace(g, info, cx, cy, r) {
   g.strokeStyle = info.isNight ? 'rgba(150,170,255,0.45)' : 'rgba(255,212,122,0.5)';
   g.lineWidth = 2;
   g.stroke();
-  const frac = info.isNight ? (info.timeOfCycle - DAY) / NIGHT : info.timeOfCycle / DAY;
-  const angle = -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, frac));
+  const frac = Math.max(0, Math.min(1, info.phaseProgress));
+  const angle = -Math.PI / 2 + Math.PI * 2 * frac;
   g.beginPath();
   g.arc(cx, cy, r - 5, -Math.PI / 2, angle);
   g.strokeStyle = info.isNight ? '#9fb4ff' : GOLD;
@@ -336,17 +336,21 @@ export function drawCraftPanel(g, game) {
     g.fillStyle = 'rgba(255,255,255,0.46)';
     g.fillText(recipe.note, r.x + 72, r.y + 50);
 
-    // Cost, right side.
-    let cx = r.x + r.w - 14;
-    g.textAlign = 'right';
+    // Cost, right side, laid out left to right in the recipe's own order.
     g.font = `600 14px ${FONT}`;
-    Object.entries(recipe.needs).forEach(([key, n]) => {
+    g.textAlign = 'left';
+    const costs = Object.entries(recipe.needs).map(([key, n]) => {
       const have = countOf(run.inventory, key);
-      const label = `${itemName(key)} ${have}/${n}`;
-      g.fillStyle = have >= n ? '#bfe8c8' : '#e7a0a0';
-      g.fillText(label, cx, r.y + 30);
-      cx -= g.measureText(label).width + 22;
+      return { text: `${itemName(key)} ${have}/${n}`, ok: have >= n };
     });
+    const costGap = 18;
+    const costWidth = costs.reduce((sum, c) => sum + g.measureText(c.text).width, 0) + Math.max(0, costs.length - 1) * costGap;
+    let cx = r.x + r.w - 14 - costWidth;
+    for (const cost of costs) {
+      g.fillStyle = cost.ok ? '#bfe8c8' : '#e7a0a0';
+      g.fillText(cost.text, cx, r.y + 30);
+      cx += g.measureText(cost.text).width + costGap;
+    }
     g.fillStyle = 'rgba(255,255,255,0.45)';
     g.font = `12px ${FONT}`;
     g.textAlign = 'right';

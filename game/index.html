@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Duskhollow: a side-on voxel sandbox. Mine, build, craft and hold your lantern light against the hollows until the Sunforge is relit.">
+<meta name="theme-color" content="#070a14">
+<meta name="color-scheme" content="dark">
 <title>Duskhollow — a voxel world, cut open across</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #070a14; }
@@ -16,10 +19,19 @@
     cursor: crosshair;
     background: #0b1020;
   }
+  #game:focus-visible { outline: 2px solid #ffd36e; outline-offset: -2px; }
+  .fallback {
+    max-width: 34rem; padding: 1.4rem 1.6rem; border: 1px solid #ffd36e33; border-radius: 12px;
+    color: #f3ecdc; background: #0b1020; font: 16px/1.5 system-ui, sans-serif;
+  }
+  .fallback strong { color: #ffd36e; }
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="720" aria-label="Duskhollow: a side-view voxel sandbox. Mine blocks, build, craft, and defend your lantern light from the hollows until the Sunforge is relit."></canvas>
+<canvas id="game" width="1280" height="720" tabindex="0" aria-label="Duskhollow: a side-view voxel sandbox. Mine blocks, build, craft, and defend your lantern light from the hollows until the Sunforge is relit."></canvas>
+<noscript>
+  <p class="fallback"><strong>Duskhollow</strong> is a playable voxel sandbox that needs JavaScript. Enable it in your browser, then reload this page to mine, build and relight the Sunforge.</p>
+</noscript>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

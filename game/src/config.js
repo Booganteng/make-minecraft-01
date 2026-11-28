@@ -16,6 +16,8 @@ export const NIGHT = 62;
 export const CYCLE = DAY + NIGHT;
 /** Sunstones the Sunforge needs before the valley is relit. */
 export const SUNSTONES = 3;
+/** Live particles never exceed this, so long fights cannot pile up without bound. */
+export const MAX_PARTICLES = 260;
 export const BEST_KEY = 'duskhollow-best';
 
 export const AIR = 0;

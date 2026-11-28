@@ -61,6 +61,10 @@ function runGame() {
 
   const unlock = () => audio.unlock();
   window.addEventListener('pointerdown', unlock);
+  // Losing the window mid-fight should not cost the keeper their run.
+  window.addEventListener('blur', () => {
+    if (game.run.mode === MODE_PLAY && !game.run.crafting) game.run.mode = MODE_PAUSED;
+  });
   window.addEventListener('keydown', (event) => {
     unlock();
     if (event.code === 'KeyM') {
@@ -138,9 +142,7 @@ function runGame() {
     renderer.draw(game, input.mouse, best);
   }
 
-  let hidden = false;
   document.addEventListener('visibilitychange', () => {
-    hidden = document.hidden;
     if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
   });
   requestAnimationFrame(frame);
