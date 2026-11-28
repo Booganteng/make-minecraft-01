@@ -1,152 +1,257 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, workbench, pause, victory and defeat all pass through
-// here. ?seed=N fixes the world; ?shot=title|cover|craft|win stages one screenshot scene.
-import { BEST_KEY, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import {
-  createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON,
-} from './game.js';
-import { ACTION_CONFIRM, ACTION_CRAFT, ACTION_PAUSE, ACTION_USE, createInput } from './input.js';
+// Boot and the one loop. Input is read every frame, the simulation advances in fixed 1/60 s
+// steps, and the renderer paints the result. Title, play, pause, bag, workbench and death all
+// pass through here. ?seed=N fixes the world; ?shot=title|build|mine|night stages a screenshot.
+import { BEST_KEY, RECIPES, STEP, TOUCH, VIEW } from './config.js';
+import { createGame, MODE_DEAD, MODE_PAUSED, MODE_PLAY, MODE_TITLE } from './game.js';
+import { createInput } from './input.js';
 import { createRenderer } from './render.js';
-import { recipeAt } from './ui.js';
 import { createAudio } from './audio.js';
+import { hitAction } from './ui.js';
 import { stageShot } from './shots.js';
 
 const MAX_FRAME = 0.25;
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 2147483647);
 
 const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
+const game = createGame(seed);
+// Exposed for the screenshot harness and for curious players with a console.
+window.__game = game;
 const renderer = createRenderer(canvas);
 const audio = createAudio();
+const input = createInput(canvas, { uiHit: (x, y) => hitAction(game, x, y) !== null });
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+function resize() {
+  const scale = Math.min(window.innerWidth / VIEW.width, window.innerHeight / VIEW.height);
+  canvas.style.width = `${Math.max(240, Math.round(VIEW.width * scale))}px`;
+  canvas.style.height = `${Math.max(135, Math.round(VIEW.height * scale))}px`;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function noteMuted() {
+  game.note('Sound off.', 2);
+}
+
+function writeBest(value) {
+  try { window.localStorage.setItem(BEST_KEY, String(value)); } catch { /* optional */ }
+}
+
+function handleAction(name) {
+  if (!name) return;
+  if (name.startsWith('slot:')) {
+    const index = Number.parseInt(name.slice(5), 10);
+    if (index >= 0 && index < 9) {
+      game.slot = index;
+      game.sound('pick');
+    }
+    return;
+  }
+  if (name.startsWith('craft:')) {
+    const index = Number.parseInt(name.slice(6), 10);
+    if (RECIPES[index]) game.craft(RECIPES[index]);
+    return;
+  }
+  if (name.startsWith('page:')) {
+    const dir = name.endsWith('next') ? 1 : -1;
+    const pages = Math.max(1, Math.ceil(RECIPES.length / 10));
+    game.uiPage = ((game.uiPage ?? 0) + dir + pages) % pages;
+    return;
+  }
+  switch (name) {
+    case 'new': {
+      const newSeed = Math.floor(Math.random() * 2147483647);
+      game.startNew(newSeed);
+      audio.unlock();
+      input.setBuild(false);
+      break;
+    }
+    case 'continue':
+      if (!game.load()) {
+        game.note('No save found — starting fresh.', 2.5);
+        game.startNew(Math.floor(Math.random() * 2147483647));
+      } else {
+        audio.unlock();
+      }
+      break;
+    case 'bag':
+      if (game.mode === MODE_PLAY) {
+        game.panel = game.panel === 'bag' ? null : 'bag';
+        game.sound('pick');
+      }
+      break;
+    case 'craft':
+      if (game.mode === MODE_PLAY) {
+        game.panel = game.panel === 'craft' ? null : 'craft';
+        game.uiPage = 0;
+        game.sound('pick');
+      }
+      break;
+    case 'pause':
+      if (game.mode === MODE_PLAY) {
+        if (game.panel) game.panel = null;
+        else {
+          game.mode = MODE_PAUSED;
+          game.save();
+        }
+      } else if (game.mode === MODE_PAUSED) {
+        game.mode = MODE_PLAY;
+      }
+      break;
+    case 'resume':
+      game.mode = MODE_PLAY;
+      break;
+    case 'close':
+      game.panel = null;
+      break;
+    case 'eat': {
+      if (game.mode !== MODE_PLAY) break;
+      game.panel = null;
+      game.eat();
+      break;
+    }
+    case 'build':
+      if (game.mode === MODE_PLAY) {
+        game.buildMode = input.toggleBuild();
+        game.panel = null;
+        game.note(game.buildMode ? 'Build mode: tap the world to place.' : 'Mining mode.', 2.2);
+        game.sound('pick');
+      }
+      break;
+    case 'save':
+      game.save();
+      game.note('Saved.', 2);
+      break;
+    case 'title':
+      game.save();
+      game.panel = null;
+      game.mode = MODE_TITLE;
+      input.setBuild(false);
+      game.buildMode = false;
+      break;
+    case 'respawn':
+      if (game.mode === MODE_DEAD) game.respawn();
+      break;
+    case 'confirm':
+      if (game.mode === MODE_TITLE) handleAction('new');
+      else if (game.mode === MODE_DEAD) game.respawn();
+      else if (game.mode === MODE_PAUSED) game.mode = MODE_PLAY;
+      break;
+    case 'mute':
+      audio.toggleMute();
+      noteMuted();
+      break;
+    case 'noop':
+      break;
+    default:
+      break;
   }
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off; the best time then lasts this visit only.
+function runGame() {
+  game.reset(seed);
+  game.mode = MODE_TITLE;
+  game.best = game.best || 0;
+
+  let best = game.best;
+  let accumulator = 0;
+  let last = performance.now();
+
+  const unlock = () => audio.unlock();
+  window.addEventListener('pointerdown', unlock, { once: false });
+  window.addEventListener('keydown', unlock);
+  window.addEventListener('blur', () => {
+    if (game.mode === MODE_PLAY) {
+      if (game.panel) game.panel = null;
+      else game.mode = MODE_PAUSED;
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && game.mode === MODE_PLAY) {
+      game.panel = null;
+      game.mode = MODE_PAUSED;
+      game.save();
+    }
+  });
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const elapsed = Math.min((now - last) / 1000, MAX_FRAME);
+    last = now;
+    accumulator += elapsed;
+
+    for (const event of input.takeActions()) {
+      if (event.type === 'click') {
+        const action = hitAction(game, event.x, event.y);
+        if (action) handleAction(action);
+      } else if (event.type === 'action') {
+        handleAction(event.name);
+      } else if (event.type === 'worldtap') {
+        const wx = game.camera.x + (event.x - VIEW.width / 2) / 32;
+        const wy = game.camera.y + (event.y - VIEW.height / 2) / 32;
+        game.quickMine(wx, wy);
+      }
+    }
+    const slot = input.takeSlot();
+    if (slot >= 0) game.slot = slot;
+
+    if (game.mode === MODE_PLAY) {
+      game.buildMode = input.buildMode;
+      const aim = input.aimWorld(game.camera);
+      if (aim) {
+        game.aim = aim;
+        game.aimActive = true;
+      } else {
+        game.aimActive = false;
+      }
+      const canAct = !game.panel;
+      const primary = canAct && input.primary();
+      const controls = {
+        move: canAct ? input.move() : 0,
+        jump: canAct && input.jump(),
+        mine: primary && !game.buildMode,
+        place: canAct && ((game.buildMode && primary) || input.secondaryPlace()),
+      };
+      let first = true;
+      while (accumulator >= STEP) {
+        const stepControls = first ? controls : { ...controls, place: false };
+        game.step(STEP, stepControls);
+        accumulator -= STEP;
+        first = false;
+        if (game.mode !== MODE_PLAY) break;
+      }
+      // Keep aim valid after the camera has followed.
+      const aim2 = input.aimWorld(game.camera);
+      if (aim2) game.aim = aim2;
+      if (game.mode === MODE_PLAY && game.day > best) {
+        best = game.day;
+        game.best = best;
+        writeBest(best);
+      }
+    } else {
+      accumulator = 0;
+    }
+    for (const sound of game.takeSounds()) audio.play(sound);
+    renderer.draw(game, { best, touch: input.touchUsed, axis: input.move() });
   }
+  requestAnimationFrame(frame);
 }
 
-/** Paint a staged scene twice, then tell the screenshotter it is ready. */
 function runShot(name) {
-  const best = stageShot(name, game);
+  stageShot(name, game);
   let painted = 0;
   function paint() {
-    renderer.draw(game, { x: VIEW.width * 0.5 + 60, y: VIEW.height * 0.42 }, best);
+    renderer.draw(game, { best: game.best ?? 0, touch: true, axis: 0 });
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
+    if (painted < 3) requestAnimationFrame(paint);
     else window.__shotReady = true;
   }
   requestAnimationFrame(paint);
 }
 
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let holdUntil = 0;
-
-  const unlock = () => audio.unlock();
-  window.addEventListener('pointerdown', unlock);
-  // Losing the window mid-fight should not cost the keeper their run.
-  window.addEventListener('blur', () => {
-    if (game.run.mode === MODE_PLAY && !game.run.crafting) game.run.mode = MODE_PAUSED;
-  });
-  window.addEventListener('keydown', (event) => {
-    unlock();
-    if (event.code === 'KeyM') {
-      const muted = audio.toggleMute();
-      game.note(muted ? 'Sound off.' : 'Sound on.');
-    }
-  });
-
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.clock < best)) {
-      best = Math.floor(game.run.clock);
-      saveBest(best);
-    }
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    const actions = input.takeActions();
-    const clicks = input.takeClicks();
-    const { run } = game;
-
-    const begin = (actions & ACTION_CONFIRM) !== 0;
-    if (begin && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-      input.takeActions();
-      input.takeSlot();
-      holdUntil = now + 180;
-      accumulator = 0;
-    } else {
-      if (begin && run.crafting) {
-        for (const click of clicks) {
-          const index = click.button === 0 ? recipeAt(click.x, click.y) : -1;
-          if (index >= 0) game.craftAt(index);
-        }
-      }
-      if ((actions & ACTION_CRAFT) && run.mode === MODE_PLAY) {
-        game.toggleCrafting();
-        if (run.crafting) input.takeClicks();
-      }
-      if ((actions & ACTION_PAUSE) && run.mode === MODE_PLAY) {
-        if (run.crafting) run.crafting = false;
-        else run.mode = MODE_PAUSED;
-      } else if ((actions & (ACTION_PAUSE | ACTION_CONFIRM)) && run.mode === MODE_PAUSED) {
-        run.mode = MODE_PLAY;
-        accumulator = 0;
-      }
-    }
-
-    const slot = input.takeSlot();
-    const use = (actions & ACTION_USE) !== 0;
-    const canAct = run.mode === MODE_PLAY && !run.crafting;
-    let first = true;
-    while (accumulator >= STEP) {
-      const controls = {
-        move: canAct ? input.move() : 0,
-        jump: canAct && input.jump(),
-        slot,
-        left: canAct && now > holdUntil && input.mouse.left,
-        right: canAct && now > holdUntil && input.mouse.right,
-        use: first && canAct && use,
-        mouse: input.mouse,
-      };
-      const before = run.mode;
-      game.step(STEP, controls);
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
-      accumulator -= STEP;
-      first = false;
-    }
-    for (const sound of game.takeSounds()) audio.play(sound.name);
-
-    renderer.draw(game, input.mouse, best);
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
-  });
-  requestAnimationFrame(frame);
-}
-
 if (shot) runShot(shot);
 else runGame();
+
+export { TOUCH };

@@ -1,425 +1,723 @@
-// The rules of a run: one generated cutaway world, the keeper, the bag and the workbench, the clock,
-// the hollows that come with the dark, and how a run ends. One step advances time, the keeper, the
-// creatures, mining, building and the Sunforge; nothing here draws.
+// BLOCKBOUND's simulation and run state: the world, the builder, the bag, the clock, the weather,
+// the creatures, mining and placing, damage, and the localStorage save. Rendering and input live
+// elsewhere; this module never touches the DOM except for the optional save.
 import {
-  BLOCKS, FORGE, HOTBAR, LANTERN, MAX_PARTICLES, PLAYER, RECIPES, SUNSTONES, TILE, VIEW,
+  AIR, BEST_KEY, BLOCKS, BLOCK_BY_KEY, CHEST, CYCLE, DAY, DAY_COLORS, ITEMS, LAVA, LEAVES,
+  MAX_ANIMALS, MAX_HOSTILES, MAX_PARTICLES, NIGHT, PLAYER, SAVE_KEY, STEP, TILE, WHEAT0, WHEAT3,
+  WORLD, GRASS, DIRT, SAND,
 } from './config.js';
+import { createRandom } from './random.js';
 import { createWorld } from './world.js';
-import { createPlayer } from './player.js';
-import { createHollows } from './hollows.js';
-import { cycleInfo } from './daynight.js';
-import { chance } from './random.js';
-import { BLOCK_BY_KEY, addTo, canCraft, countOf, craft, createInventory, itemName, takeFrom } from './crafting.js';
+import { createInventory, hotbarItems } from './inventory.js';
+import { bestArmor, bestSword, bestTool, createPlayer, respawn, updatePlayer } from './player.js';
+import { playerAttack, spawnAnimal, spawnMonster, updateEntities } from './entities.js';
+import { craft, recipeState, stationNear } from './crafting.js';
 
 export const MODE_TITLE = 'title';
 export const MODE_PLAY = 'play';
 export const MODE_PAUSED = 'paused';
-export const MODE_WON = 'won';
-export const MODE_LOST = 'lost';
+export const MODE_DEAD = 'dead';
 
-const START_CLOCK = 9;
+const START_KIT = { bread: 2, torch: 2, plank: 4 };
 
-export function createGame(random) {
-  const world = createWorld(random);
-  const player = createPlayer(world);
-  const hollows = createHollows(world, random);
-  const camera = { x: 0, y: 0 };
-  const rid = (() => {
-    let n = 1;
-    return () => {
-      n += 1;
-      return n;
-    };
-  })();
-
-  const run = {
-    mode: MODE_TITLE,
-    clock: START_CLOCK,
-    hp: PLAYER.maxHp,
-    slot: 2,
-    inventory: createInventory({ loam: 14, plank: 6, lantern: 1, sand: 3 }),
-    delivered: 0,
-    mined: 0,
-    placed: 0,
-    kills: 0,
-    nights: 0,
-    best: 0,
-    message: '',
-    messageTime: 0,
-    hurt: 0,
-    invuln: 0,
-    crafting: false,
-    attackCooldown: 0,
-    placeCooldown: 0,
-    spawnClock: 0,
-    nightSeen: false,
+export function createGame(seed) {
+  const game = {
+    seed,
+    world: null,
+    player: null,
+    entities: [],
+    arrows: [],
     particles: [],
-    sounds: [],
-    aim: { x: -1, y: -1, progress: 0 },
-    forgeHint: false,
+    inventory: createInventory(START_KIT),
+    time: 14,
+    day: 1,
+    mode: MODE_TITLE,
+    panel: null,
+    slot: 0,
+    buildMode: false,
+    aim: { x: 0, y: 0 },
+    camera: { x: 0, y: 0 },
+    shots: [],
+    notes: [],
+    stats: { mined: 0, placed: 0, kills: 0, crafted: 0, days: 0 },
+    spawnTimer: 2,
+    weather: { rain: 0, next: 40, kind: 'rain' },
+    saveTimer: 0,
+    hurtFlash: 0,
+    placeholderTime: 0,
+    maxHostiles: MAX_HOSTILES,
+    soundQueue: [],
+    best: readBest(),
+    loaded: false,
+    onDawn: null,
+    onNight: null,
+    onDead: null,
   };
 
-  const aim = run.aim;
-  const lanterns = [];
-
-  function note(text) {
-    run.message = text;
-    run.messageTime = 4.2;
-  }
-
-  function sound(name, extra) {
-    run.sounds.push({ name, ...extra });
-  }
-
-  function reset() {
-    world.generate();
-    hollows.clear();
-    lanterns.length = 0;
-    world.forgeBlocks.forEach(([x, y]) => lanterns.push({ x, y, r: BLOCKS[FORGE].light, kind: 'forge' }));
-    player.spawn(world.state.spawnX);
-    Object.assign(run, {
-      mode: MODE_TITLE,
-      clock: START_CLOCK,
-      hp: PLAYER.maxHp,
-      slot: 2,
-      inventory: createInventory({ loam: 14, plank: 6, lantern: 1, sand: 3 }),
-      delivered: 0,
-      mined: 0,
-      placed: 0,
-      kills: 0,
-      nights: 0,
-      message: '',
-      messageTime: 0,
-      hurt: 0,
-      invuln: 0,
-      crafting: false,
-      attackCooldown: 0,
-      placeCooldown: 0,
-      spawnClock: 0,
-      nightSeen: false,
-      particles: [],
-      sounds: [],
-      aim: { x: -1, y: -1, progress: 0 },
-      forgeHint: false,
-    });
-    follow(1);
-  }
-
-  function follow(rate) {
-    const b = player.body;
-    const tx = (b.x + PLAYER.width / 2) * TILE - VIEW.width / 2;
-    const ty = (b.y + PLAYER.height / 2) * TILE - VIEW.height / 2;
-    camera.x += (tx - camera.x) * rate;
-    camera.y += (ty - camera.y) * rate;
-    camera.x = Math.max(0, Math.min(world.width * TILE - VIEW.width, camera.x));
-    camera.y = Math.max(0, Math.min(world.height * TILE - VIEW.height, camera.y));
-  }
-
-  function cellAt(px, py) {
-    return { x: Math.floor((px + camera.x) / TILE), y: Math.floor((py + camera.y) / TILE) };
-  }
-
-  /** Light falling on the middle of a cell, 0 to 1 or a little more. */
-  function lightAt(px, py) {
-    let strongest = 0;
-    for (const lamp of lanterns) {
-      const d = Math.hypot(lamp.x + 0.5 - px, lamp.y + 0.5 - py);
-      if (d < lamp.r) strongest = Math.max(strongest, 1 - d / lamp.r);
+  game.itemName = (key) => {
+    if (ITEMS[key]) return ITEMS[key].name;
+    if (BLOCK_BY_KEY[key] !== undefined) return BLOCKS[BLOCK_BY_KEY[key]].name;
+    return key;
+  };
+  game.blockName = (id) => (BLOCKS[id] ? BLOCKS[id].name : 'Air');
+  game.sound = (name) => { game.soundQueue.push(name); };
+  game.takeSounds = () => { const out = game.soundQueue; game.soundQueue = []; return out; };
+  game.note = (text, life = 3.4) => {
+    if (game.notes.length && game.notes[game.notes.length - 1].text === text) {
+      game.notes[game.notes.length - 1].life = life;
+      return;
     }
-    return strongest;
-  }
+    game.notes.push({ text, life });
+    if (game.notes.length > 4) game.notes.shift();
+  };
 
-  function addLight(x, y, r, kind) {
-    lanterns.push({ x, y, r, kind: kind ?? 'lantern' });
-  }
-
-  function removeLight(x, y) {
-    for (let i = lanterns.length - 1; i >= 0; i -= 1) {
-      const lamp = lanterns[i];
-      if (lamp.kind !== 'forge' && lamp.x === x && lamp.y === y) lanterns.splice(i, 1);
+  game.hotbar = () => hotbarItems(game.inventory);
+  game.selected = () => {
+    const bar = game.hotbar();
+    return bar[game.slot] ?? null;
+  };
+  game.pick = () => bestTool(game.inventory, 'pick');
+  game.axe = () => bestTool(game.inventory, 'axe');
+  game.sword = () => bestSword(game.inventory);
+  game.armor = () => bestArmor(game.inventory);
+  game.stationNear = (station) => stationNear(game, station);
+  game.recipeState = (recipe) => recipeState(game, recipe);
+  game.craft = (recipe) => {
+    const ok = craft(game, recipe);
+    if (ok) {
+      game.stats.crafted += 1;
+      game.save();
     }
-  }
+    return ok;
+  };
 
-  function spawnParticles(x, y, color, n, spread, life) {
-    const room = MAX_PARTICLES - run.particles.length;
-    for (let i = 0; i < Math.min(n, room); i += 1) {
-      const angle = Math.random() * Math.PI * 2;
-      run.particles.push({
-        id: rid(),
+  // -------------------------------------------------------------- time of day
+
+  game.phase = () => game.time % CYCLE;
+  game.isDaylight = () => game.phase() < DAY * 0.92;
+  game.isNight = () => game.phase() > DAY;
+  game.dayFraction = () => game.phase() / CYCLE;
+  game.clockText = () => {
+    const p = game.phase();
+    const dayPart = p < DAY;
+    const hours = dayPart ? 6 + (p / DAY) * 12 : (18 + ((p - DAY) / NIGHT) * 12) % 24;
+    const h = Math.floor(hours);
+    const m = Math.floor((hours - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+  game.sky = () => {
+    const p = game.phase();
+    const topKeys = [
+      [0, DAY_COLORS.dawnTop],
+      [16, DAY_COLORS.dayTop],
+      [DAY - 22, DAY_COLORS.dayTop],
+      [DAY, DAY_COLORS.duskTop],
+      [DAY + 18, DAY_COLORS.nightTop],
+      [CYCLE - 8, DAY_COLORS.nightTop],
+      [CYCLE, DAY_COLORS.dawnTop],
+    ];
+    const bottomKeys = [
+      [0, DAY_COLORS.dawnBottom],
+      [16, DAY_COLORS.dayBottom],
+      [DAY - 22, DAY_COLORS.dayBottom],
+      [DAY, DAY_COLORS.duskBottom],
+      [DAY + 18, DAY_COLORS.nightBottom],
+      [CYCLE - 8, DAY_COLORS.nightBottom],
+      [CYCLE, DAY_COLORS.dawnBottom],
+    ];
+    return {
+      top: sampleColors(topKeys, p),
+      bottom: sampleColors(bottomKeys, p),
+      night: Math.max(0, Math.min(1, (game.darkness() - 0.15) / 0.85)),
+    };
+  };
+
+  let prevPhase = game.phase();
+  game._prevPhase = () => prevPhase;
+  game._setPrevPhase = (p) => { prevPhase = p; };
+
+  /** 0 = full daylight, 1 = pitch dark. Depth adds darkness underground. */
+  game.darkness = () => {
+    const p = game.phase();
+    let sky = 0;
+    if (p < DAY * 0.82) sky = 0.02;
+    else if (p < DAY * 0.95) sky = ((p - DAY * 0.82) / (DAY * 0.13)) * 0.55;
+    else if (p < DAY) sky = 0.55 + ((p - DAY * 0.95) / (DAY * 0.05)) * 0.45;
+    else if (p < CYCLE - NIGHT * 0.12) sky = 1;
+    else sky = 1 - ((p - (CYCLE - NIGHT * 0.12)) / (NIGHT * 0.12));
+    const surface = game.world ? game.world.surfaceAt(game.player.x) : 40;
+    const depth = Math.max(0, game.player.y - surface - 2);
+    const cave = Math.min(0.92, depth / 16);
+    return Math.min(0.96, Math.max(sky * 0.94, cave));
+  };
+
+  // -------------------------------------------------------------- lifecycle
+
+  game.reset = (newSeed = game.seed) => {
+    game.seed = newSeed;
+    game.world = createWorld(newSeed);
+    game.player = createPlayer(game.world);
+    game.entities = [];
+    game.arrows = [];
+    game.particles = [];
+    game.inventory = createInventory(START_KIT);
+    game.time = 14;
+    game.day = 1;
+    game.panel = null;
+    game.slot = 0;
+    game.buildMode = false;
+    game.mode = MODE_PLAY;
+    game.stats = { mined: 0, placed: 0, kills: 0, crafted: 0, days: 0 };
+    game.spawnTimer = 2;
+    game.weather = { rain: 0, next: 45, kind: 'rain' };
+    game.saveTimer = 0;
+    game.notes = [];
+    game.placeholderTime = 0;
+    game.camera = { x: game.player.x, y: game.player.y };
+    prevPhase = game.time;
+    game.follow(1);
+    for (let i = 0; i < 10; i += 1) spawnAnimal(game);
+    game.loaded = false;
+    return game;
+  };
+
+  game.startNew = (newSeed) => {
+    try { window.localStorage.removeItem(SAVE_KEY); } catch { /* storage may be off */ }
+    game.reset(newSeed);
+    game.mode = MODE_PLAY;
+    game.note('Build anything. Explore everything. Survive together.', 5);
+  };
+
+  game.follow = (snap = 0) => {
+    const targetX = game.player.x + game.player.w / 2 + game.player.facing * 1.4;
+    const targetY = game.player.y + game.player.h / 2 - 1.4;
+    if (snap >= 1) {
+      game.camera.x = targetX;
+      game.camera.y = targetY;
+    } else {
+      game.camera.x += (targetX - game.camera.x) * 0.16;
+      game.camera.y += (targetY - game.camera.y) * 0.13;
+    }
+    const halfW = 1280 / TILE / 2;
+    const halfH = 720 / TILE / 2;
+    game.camera.x = Math.max(halfW - 2, Math.min(WORLD.width - halfW + 2, game.camera.x));
+    game.camera.y = Math.max(halfH - 3, Math.min(WORLD.height - halfH + 1, game.camera.y));
+  };
+
+  // -------------------------------------------------------------- targeting
+
+  game.tileUnderAim = () => {
+    const tx = Math.floor(game.aim.x);
+    const ty = Math.floor(game.aim.y);
+    return { x: tx, y: ty };
+  };
+
+  game.target = () => {
+    const player = game.player;
+    const px = player.x + player.w / 2;
+    const py = player.y + player.h / 2;
+    const aimT = game.aim ? game.tileUnderAim() : null;
+    const reach = PLAYER.reach;
+    if (aimT) {
+      const d = Math.hypot(aimT.x + 0.5 - px, aimT.y + 0.5 - py);
+      if (d <= reach) return aimT;
+    }
+    // No aim in reach (phone players without a mouse): reach in front of the builder.
+    return { x: Math.floor(px + player.facing * 1.7), y: Math.floor(py + 0.2) };
+  };
+
+  game.actionTarget = game.target;
+
+  // -------------------------------------------------------------- damage
+
+  game.hurtPlayer = (amount, reason = '', knock = 0) => {
+    const player = game.player;
+    if (player.invuln > 0 || player.dead || game.mode !== MODE_PLAY) return;
+    const armor = game.armor();
+    const reduced = amount * (1 - (armor ? armor.defense : 0));
+    player.health = Math.max(0, player.health - reduced);
+    player.hurtTimer = 0.35;
+    player.invuln = amount > 3 ? 0.55 : 0.12;
+    player.vx += knock;
+    if (knock) player.vy = Math.min(player.vy, -4.2);
+    game.hurtFlash = Math.min(1, game.hurtFlash + 0.5);
+    game.sound('hurt');
+    if (reason && amount > 4) game.note(reason, 1.8);
+    if (player.health <= 0 && !player.dead) {
+      player.dead = true;
+      game.mode = MODE_DEAD;
+      game.sound('lose');
+      game.save();
+      if (game.onDead) game.onDead();
+    }
+  };
+
+  game.healPlayer = (amount) => {
+    game.player.health = Math.min(PLAYER.maxHp, game.player.health + amount);
+  };
+
+  game.eat = () => {
+    if (game.mode !== MODE_PLAY) return false;
+    const order = ['cooked_meat', 'bread', 'meat', 'apple', 'mushroom'];
+    for (const key of order) {
+      if (game.inventory.count(key) > 0) {
+        game.inventory.take(key, 1);
+        const food = ITEMS[key].food ?? 10;
+        game.player.hunger = Math.min(PLAYER.maxHunger, game.player.hunger + food);
+        game.healPlayer(3);
+        game.sound('eat');
+        game.note(`Ate ${game.itemName(key)}.`, 1.8);
+        return true;
+      }
+    }
+    game.note('No food in the bag. Hunt, bake, or harvest.', 2.4);
+    game.sound('deny');
+    return false;
+  };
+
+  game.onDeath = () => {
+    if (game.mode !== MODE_DEAD) {
+      game.mode = MODE_DEAD;
+      game.sound('lose');
+      if (game.onDead) game.onDead();
+    }
+  };
+
+  game.respawn = () => {
+    respawn(game.player, game.world);
+    game.mode = MODE_PLAY;
+    game.panel = null;
+    game.note('You wake at the trailhead. The world is unchanged.', 4);
+    game.follow(1);
+  };
+
+  // -------------------------------------------------------------- creatures
+
+  game.onEntityDead = (e) => {
+    game.stats.kills += 1;
+    const px = e.x + e.w / 2;
+    const py = e.y + e.h / 2;
+    game.spawnParticles(px, py, e.def.hostile ? '#7d8c63' : '#d9a05c', 16, 4, 0.9);
+    game.sound(e.def.hostile ? 'slay' : 'pop');
+    for (const [item, n] of e.def.drops) {
+      const count = Math.max(1, Math.round(n * (0.7 + Math.random() * 0.6)));
+      game.inventory.add(item, count);
+      game.note(`+${count} ${game.itemName(item)}`, 1.4);
+    }
+    if (!e.def.hostile && Math.random() < 0.4) game.inventory.add('meat', 1);
+  };
+
+  game.spawnParticles = (x, y, color, count = 6, speed = 2, life = 0.6) => {
+    for (let i = 0; i < count; i += 1) {
+      if (game.particles.length >= MAX_PARTICLES) break;
+      const a = Math.random() * Math.PI * 2;
+      const s = Math.random() * speed;
+      game.particles.push({
         x, y,
-        vx: Math.cos(angle) * spread * (0.4 + Math.random()),
-        vy: Math.sin(angle) * spread * (0.4 + Math.random()) - 1.5,
-        life: life * (0.6 + Math.random() * 0.6),
-        max: life,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s - speed * 0.4,
+        life: life * (0.6 + Math.random() * 0.7),
+        maxLife: life,
         color,
-        size: 2 + Math.random() * 3,
+        size: 0.08 + Math.random() * 0.14,
+        gravity: 9,
       });
     }
+  };
+
+  // -------------------------------------------------------------- mining
+
+  function canMine(key) {
+    const def = BLOCKS[key];
+    if (!def || def.hardness === Infinity) return { ok: false, why: 'Bedrock cannot be broken.' };
+    if (def.tier && def.tier > 0) {
+      const pick = game.pick();
+      if (!pick || pick.tier < def.tier) {
+        return { ok: false, why: `Needs a stronger pick (tier ${def.tier}).` };
+      }
+    }
+    return { ok: true };
   }
 
-  function updateParticles(dt) {
-    for (let i = run.particles.length - 1; i >= 0; i -= 1) {
-      const p = run.particles[i];
-      p.life -= dt;
-      if (p.life <= 0) {
-        run.particles.splice(i, 1);
-        continue;
+  game.breakBlock = (tx, ty) => {
+    const id = game.world.get(tx, ty);
+    const def = BLOCKS[id];
+    if (!def || id === AIR) return false;
+    game.world.set(tx, ty, AIR);
+    game.stats.mined += 1;
+    game.player.swing = 0.25;
+    game.spawnParticles(tx + 0.5, ty + 0.5, def.accent || def.body || '#cbb', 7, 2.2, 0.55);
+    game.sound(def.tool === 'pick' ? 'breakstone' : 'break');
+
+    // Wheat: ripe gives grain and seeds; a young plant gives the seed back.
+    if (id === WHEAT3) {
+      game.inventory.add('wheat', 1 + Math.floor(Math.random() * 2));
+      game.inventory.add('seeds', 1);
+      game.note('+ Wheat, + Wheat Seeds', 1.6);
+      return true;
+    }
+    if (id >= WHEAT0 && id <= WHEAT3) {
+      game.inventory.add('seeds', 1);
+      return true;
+    }
+    if (id === CHEST) {
+      game.inventory.add('chest', 1);
+      giveChestLoot(tx, ty, def);
+      return true;
+    }
+    if (def.drop) {
+      game.inventory.add(def.drop, 1);
+      game.note(`+ ${def.name}`, 1.1);
+    }
+    if (id === LEAVES && Math.random() < 0.16) {
+      game.inventory.add('apple', 1);
+      game.note('+ Apple', 1.3);
+    }
+    // Clear the plants sitting on a removed block's head.
+    return true;
+  };
+
+  function giveChestLoot(tx, ty) {
+    const depth = Math.max(0, ty - game.world.surfaceAt(tx));
+    const pool = ['torch', 'bread', 'plank', 'iron', 'gold', 'diamond', 'copper', 'seeds'];
+    const count = depth > 30 ? 4 : 3;
+    const got = [];
+    for (let i = 0; i < count; i += 1) {
+      const key = pool[Math.floor(Math.random() * pool.length)];
+      const n = key === 'diamond' ? 1 + Math.floor(Math.random() * (depth > 40 ? 2 : 1)) : 1 + Math.floor(Math.random() * 3);
+      game.inventory.add(key, n);
+      got.push(`${n} ${game.itemName(key)}`);
+    }
+    game.note(`Chest: ${got.join(', ')}`, 4.5);
+    game.sound('chest');
+  }
+
+  game.mineTick = (dt) => {
+    const target = game.target();
+    const id = game.world.get(target.x, target.y);
+    const def = BLOCKS[id];
+    if (!def || id === AIR) {
+      game.player.mine = null;
+      return;
+    }
+    const check = canMine(id);
+    if (!check.ok) {
+      game.player.mine = null;
+      if (game.player.mineFlash <= 0) {
+        game.note(check.why, 1.8);
+        game.sound('deny');
+        game.player.mineFlash = 1;
       }
-      p.vy += 18 * dt;
+      return;
+    }
+    if (!game.player.mine || game.player.mine.x !== target.x || game.player.mine.y !== target.y) {
+      game.player.mine = { x: target.x, y: target.y, progress: 0 };
+    }
+    const pick = game.pick();
+    const axe = game.axe();
+    let speed = 1.15;
+    if (def.tool === 'pick' && pick) speed = pick.power;
+    else if (def.tool === 'axe' && axe) speed = axe.power;
+    else if (def.tool === 'axe') speed = 1.4;
+    else speed = 1.3;
+    game.player.mine.progress += (dt * speed) / Math.max(0.05, def.hardness);
+    game.player.facing = target.x + 0.5 > game.player.x + game.player.w / 2 ? 1 : -1;
+    game.player.swing = 0.2;
+    if (Math.random() < dt * 6) {
+      game.sound(def.tool === 'pick' ? 'dig' : 'digwood');
+    }
+    if (Math.random() < dt * 9) {
+      game.spawnParticles(target.x + 0.5, target.y + 0.8, def.accent || def.body || '#cbb', 1, 1.2, 0.4);
+    }
+    if (game.player.mine.progress >= 1) {
+      game.breakBlock(target.x, target.y);
+      game.player.mine = null;
+    }
+  };
+
+  /** One tap of the world: aim there and take a swing at the block. */
+  game.quickMine = (worldX, worldY) => {
+    if (game.mode !== MODE_PLAY || game.buildMode || game.panel) return;
+    game.aim = { x: worldX, y: worldY };
+    game.aimActive = true;
+    game.player.mineHold = 0.6;
+    game.mineTick(0.26);
+  };
+
+  // -------------------------------------------------------------- placing
+
+  game.tryPlace = () => {
+    const key = game.selected();
+    if (!key) {
+      game.note('Nothing selected in the hotbar.', 1.6);
+      return false;
+    }
+    const target = game.target();
+    const { x, y } = target;
+    const id = game.world.get(x, y);
+    if (id !== AIR && !(id >= WHEAT0 && id <= WHEAT3)) {
+      game.note('That space is not empty.', 1.2);
+      return false;
+    }
+    if (key === 'seeds') {
+      if (game.world.plant(x, y)) {
+        game.inventory.take('seeds', 1);
+        game.sound('place');
+        game.stats.placed += 1;
+        return true;
+      }
+      game.note('Seeds need grass or dirt below them.', 1.8);
+      game.sound('deny');
+      return false;
+    }
+    const blockId = BLOCK_BY_KEY[key];
+    if (blockId === undefined) return false;
+    const def = BLOCKS[blockId];
+    const player = game.player;
+    const overlaps =
+      x + 1 > player.x && x < player.x + player.w && y + 1 > player.y && y < player.y + player.h;
+    if (def.solid && overlaps) {
+      game.note('You are standing there.', 1.2);
+      return false;
+    }
+    const support =
+      game.world.solid(x - 1, y) || game.world.solid(x + 1, y) || game.world.solid(x, y - 1) || game.world.solid(x, y + 1);
+    if (!support) {
+      game.note('Needs a block to build against.', 1.5);
+      game.sound('deny');
+      return false;
+    }
+    game.world.set(x, y, blockId);
+    game.inventory.take(key, 1);
+    game.stats.placed += 1;
+    game.sound('place');
+    game.spawnParticles(x + 0.5, y + 0.5, def.body || '#cbb', 3, 1.2, 0.3);
+    return true;
+  };
+
+  // -------------------------------------------------------------- save / load
+
+  game.save = () => {
+    if (!game.world || game.mode === MODE_TITLE) return;
+    try {
+      const data = {
+        v: 1,
+        seed: game.seed,
+        edits: game.world.modifications(),
+        px: game.player.x,
+        py: game.player.y,
+        health: game.player.health,
+        hunger: game.player.hunger,
+        items: game.inventory.items,
+        time: game.time,
+        day: game.day,
+        slot: game.slot,
+        stats: game.stats,
+        weather: game.weather,
+        best: game.best,
+      };
+      window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+    } catch {
+      // Saving is optional; a full or blocked store just means this run is not persisted.
+    }
+  };
+
+  game.hasSave = () => {
+    try {
+      const raw = window.localStorage.getItem(SAVE_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      return Boolean(data && data.seed !== undefined && Array.isArray(data.edits));
+    } catch {
+      return false;
+    }
+  };
+
+  game.load = () => {
+    try {
+      const raw = window.localStorage.getItem(SAVE_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!data || data.seed === undefined) return false;
+      game.reset(data.seed);
+      game.world.base = game.world.tiles.slice();
+      for (let i = 0; i < data.edits.length; i += 3) {
+        game.world.set(data.edits[i], data.edits[i + 1], data.edits[i + 2]);
+      }
+      game.player.x = data.px ?? game.player.x;
+      game.player.y = data.py ?? game.player.y;
+      game.player.health = data.health ?? PLAYER.maxHp;
+      game.player.hunger = data.hunger ?? PLAYER.maxHunger;
+      game.player.dead = false;
+      game.inventory = createInventory(data.items ?? {});
+      game.time = data.time ?? 14;
+      game.day = data.day ?? 1;
+      game.slot = data.slot ?? 0;
+      if (data.stats) game.stats = { ...game.stats, ...data.stats };
+      if (data.weather) game.weather = data.weather;
+      game.best = data.best ?? game.best;
+      game.mode = MODE_PLAY;
+      game.loaded = true;
+      prevPhase = game.phase();
+      game.entities = [];
+      for (let i = 0; i < 6; i += 1) spawnAnimal(game);
+      game.follow(1);
+      game.note('Welcome back to BLOCKBOUND.', 3.5);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // -------------------------------------------------------------- the frame
+
+  game.step = (dt, controls) => {
+    if (game.mode !== MODE_PLAY) return;
+    const { player, world } = game;
+    game.time += dt;
+
+    // Day count and the two daily announcements.
+    const phase = game.phase();
+    const newDay = 1 + Math.floor(game.time / CYCLE);
+    if (newDay !== game.day) {
+      game.day = newDay;
+      game.stats.days = newDay - 1;
+      game.note(`Day ${newDay}. The world is yours.`, 4.5);
+      game.sound('dawn');
+      if (game.onDawn) game.onDawn();
+    }
+    if (prevPhase < DAY && phase >= DAY) {
+      game.note('Night falls. Light a torch, or carry a blade.', 5);
+      game.sound('night');
+      if (game.onNight) game.onNight();
+    }
+    if (prevPhase > phase && phase < DAY * 0.2) {
+      game.note('Dawn breaks over BLOCKBOUND.', 4);
+      game.sound('dawn');
+    }
+    prevPhase = phase;
+
+    if (game.aim) {
+      const want = game.aim;
+      want.x = Number.isFinite(want.x) ? want.x : game.player.x;
+      want.y = Number.isFinite(want.y) ? want.y : game.player.y;
+    }
+
+    updatePlayer(game, dt, controls);
+    if (game.mode !== MODE_PLAY) return;
+
+    // Auto-attack anything hostile that comes within arm's reach.
+    if (player.attackTimer <= 0) {
+      const px = player.x + player.w / 2;
+      const py = player.y + player.h / 2;
+      const threat = game.entities.some((e) => e.def.hostile && Math.hypot(e.x + e.w / 2 - px, e.y + e.h / 2 - py) < PLAYER.attackRange + 0.4);
+      if (threat) {
+        player.attackTimer = PLAYER.attackCooldown;
+        player.swing = 0.22;
+        playerAttack(game);
+      }
+    }
+
+    // A tap is worth a little progress, and progress lingers briefly so taps add up.
+    if (controls.mine) {
+      player.mineHold = 0.6;
+      game.mineTick(dt);
+    } else if (player.mineHold > 0) {
+      player.mineHold -= dt;
+      if (player.mineHold <= 0) player.mine = null;
+    } else {
+      player.mine = null;
+    }
+    if (controls.place) {
+      if (player.attackTimer <= 0 || game.buildMode) {
+        if (game.tryPlace()) player.attackTimer = Math.max(player.attackTimer, 0.16);
+      }
+    }
+
+    updateEntities(game, dt);
+
+    // Crops grow while you get on with other things.
+    world.tickCrops(dt);
+
+    // Spawning: animals by day, monsters in the dark.
+    game.spawnTimer -= dt;
+    if (game.spawnTimer <= 0) {
+      game.spawnTimer = 2.1;
+      const hostiles = game.entities.filter((e) => e.def.hostile).length;
+      const animals = game.entities.filter((e) => !e.def.hostile).length;
+      if ((game.isNight() || game.darkness() > 0.8) && hostiles < MAX_HOSTILES) spawnMonster(game);
+      if (game.isDaylight() && animals < MAX_ANIMALS && Math.random() < 0.5) spawnAnimal(game);
+    }
+
+    // Weather rolls through every minute or two.
+    const w = game.weather;
+    w.next -= dt;
+    if (w.rain > 0) {
+      w.rain -= dt;
+      if (w.rain <= 0) w.next = 55 + Math.random() * 60;
+    } else if (w.next <= 0) {
+      w.kind = world.biomeAt(player.x) === 'Snow' ? 'snow' : 'rain';
+      w.rain = 18 + Math.random() * 16;
+      w.next = 80;
+    }
+
+    for (const p of game.particles) {
+      p.life -= dt;
+      p.vy += p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
-  }
+    game.particles = game.particles.filter((p) => p.life > 0);
+    for (const n of game.notes) n.life -= dt;
+    game.notes = game.notes.filter((n) => n.life > 0);
+    game.hurtFlash = Math.max(0, game.hurtFlash - dt * 1.8);
 
-  /** The hollow under a screen point within reach, if any. */
-  function hollowAt(px, py) {
-    const wx = (px + camera.x) / TILE;
-    const wy = (py + camera.y) / TILE;
-    for (const h of hollows.list) {
-      if (wx >= h.x - 0.15 && wx <= h.x + 0.95 && wy >= h.y - 0.15 && wy <= h.y + 1.6) {
-        if (player.reaches(Math.floor(h.x), Math.floor(h.y))) return h;
-      }
+    game.follow();
+    game.saveTimer += dt;
+    if (game.saveTimer > 12) {
+      game.saveTimer = 0;
+      game.save();
     }
-    return null;
-  }
-
-  function attackHollow(h) {
-    if (run.attackCooldown > 0) return;
-    run.attackCooldown = PLAYER.attackCooldown;
-    const damage = PLAYER.attack + (countOf(run.inventory, 'blade') > 0 ? 13 : 0);
-    const died = hollows.hit(h, damage);
-    spawnParticles(h.x + 0.4, h.y + 0.6, died ? '#6a5acd' : '#c9b8ff', died ? 14 : 5, 3, 0.5);
-    sound(died ? 'hollowDie' : 'hit');
-    if (died) {
-      run.kills += 1;
-      note('A hollow breaks apart.');
-    }
-  }
-
-  function mineCell(cx, cy, dt) {
-    const id = world.get(cx, cy);
-    const block = BLOCKS[id];
-    if (!block.solid || block.hardness === Infinity) {
-      aim.progress = 0;
-      return;
-    }
-    if (aim.x !== cx || aim.y !== cy) {
-      aim.x = cx;
-      aim.y = cy;
-      aim.progress = 0;
-    }
-    if (block.tool === 'pick' && countOf(run.inventory, 'pick') === 0) {
-      if (run.messageTime <= 0.2) note('Too hard for bare hands. Craft a Stone Pick (press E).');
-      aim.progress = 0;
-      return;
-    }
-    const power = countOf(run.inventory, 'pick') > 0 ? 2.7 : 1;
-    aim.progress += (dt * power) / block.hardness;
-    if (aim.progress >= 1) {
-      const drop = world.mine(cx, cy);
-      aim.progress = 0;
-      if (drop) {
-        addTo(run.inventory, drop, 1);
-        run.mined += 1;
-        sound(block.kind === 'crystal' ? 'sunstone' : block.kind === 'ember' ? 'ember' : 'dig');
-        if (drop === 'sunstone') note(`A sunstone! ${countOf(run.inventory, 'sunstone')} of ${SUNSTONES} carried.`);
-        else if (run.messageTime > 0 && run.message.startsWith('Too hard')) note('');
-        spawnParticles(cx + 0.5, cy + 0.5, block.kind === 'crystal' ? '#bfeaff' : block.color, 8, 3, 0.55);
-      }
-      if (id === LANTERN) removeLight(cx, cy);
-    }
-  }
-
-  function placeAt(cx, cy) {
-    if (run.placeCooldown > 0) return;
-    const key = HOTBAR[run.slot];
-    if (!key || countOf(run.inventory, key) <= 0) {
-      note(`No ${itemName(key)} to place.`);
-      return;
-    }
-    if (!player.reaches(cx, cy) || player.overlaps(cx, cy)) return;
-    if (!world.supported(cx, cy)) {
-      note('That block would float. Build from something solid.');
-      return;
-    }
-    const id = BLOCK_BY_KEY[key];
-    if (!world.place(cx, cy, id)) return;
-    takeFrom(run.inventory, key, 1);
-    run.placed += 1;
-    run.placeCooldown = 0.16;
-    sound('place');
-    spawnParticles(cx + 0.5, cy + 0.5, BLOCKS[id].top ?? '#ffffff', 4, 1.6, 0.35);
-    if (id === LANTERN) {
-      addLight(cx, cy, BLOCKS[id].light, 'lantern');
-      note('A lantern burns. The dark keeps its distance.');
-    }
-    if (countOf(run.inventory, key) === 0 && key === HOTBAR[run.slot]) {
-      for (let i = 0; i < HOTBAR.length; i += 1) {
-        if (countOf(run.inventory, HOTBAR[i]) > 0) {
-          run.slot = i;
-          break;
-        }
-      }
-    }
-  }
-
-  function nearForge() {
-    return world.forgeBlocks.some(([x, y]) => Math.abs(x + 0.5 - player.centerX()) < 3.6 && Math.abs(y + 0.5 - player.centerY()) < 3.2);
-  }
-
-  function useForge() {
-    if (!nearForge()) {
-      note('Nothing to use here.');
-      return;
-    }
-    const carried = countOf(run.inventory, 'sunstone');
-    if (run.delivered >= SUNSTONES) {
-      note('The Sunforge already burns.');
-      return;
-    }
-    if (carried <= 0) {
-      note(`The Sunforge is cold. It needs ${SUNSTONES - run.delivered} more sunstone${SUNSTONES - run.delivered === 1 ? '' : 's'}, deep below.`);
-      return;
-    }
-    const given = Math.min(carried, SUNSTONES - run.delivered);
-    takeFrom(run.inventory, 'sunstone', given);
-    run.delivered += given;
-    sound('forge');
-    spawnParticles(world.state.forgeX + 1, world.state.forgeY, '#ffd36e', 22, 4, 0.9);
-    if (run.delivered >= SUNSTONES) {
-      run.mode = MODE_WON;
-      note('The Sunforge roars back to life.');
-      sound('win');
-    } else {
-      note(`Sunstone set: ${run.delivered} of ${SUNSTONES}. Keep going.`);
-    }
-  }
-
-  function damagePlayer(amount, sourceX) {
-    if (run.invuln > 0 || run.mode !== MODE_PLAY) return;
-    run.hp = Math.max(0, run.hp - Math.max(1, Math.round(amount)));
-    run.invuln = 0.75;
-    run.hurt = 0.5;
-    sound('hurt');
-    const away = player.centerX() < sourceX ? -1 : 1;
-    player.push(away * 5, -5);
-    spawnParticles(player.centerX(), player.centerY(), '#e05c5c', 8, 3, 0.5);
-    if (run.hp <= 0) {
-      run.mode = MODE_LOST;
-      note('The dark takes you.');
-      sound('lose');
-    }
-  }
-
-  function spawnNightHollow() {
-    const side = chance(random, 0.5) ? -1 : 1;
-    const px = player.centerX();
-    // A whole column: the world grid is indexed by integer cells, never fractions.
-    const x = Math.round(Math.max(3, Math.min(world.width - 4, px + side * (15 + random() * 7))));
-    // Prefer a floor at the keeper's own depth (a cave), else the surface above.
-    const feetRow = Math.floor(player.body.y + PLAYER.height);
-    let feetY = null;
-    for (let y = feetRow - 3; y <= feetRow + 5; y += 1) {
-      if (world.solid(x, y) && !world.solid(x, y - 1) && !world.solid(x, y - 2)) {
-        feetY = y;
-        break;
-      }
-    }
-    hollows.spawnAt(x, feetY);
-  }
-
-  function step(dt, controls) {
-    if (run.mode !== MODE_PLAY || run.crafting) return;
-    run.clock += dt;
-    const info = cycleInfo(run.clock);
-    run.messageTime = Math.max(0, run.messageTime - dt);
-    run.hurt = Math.max(0, run.hurt - dt);
-    run.invuln = Math.max(0, run.invuln - dt);
-    run.attackCooldown = Math.max(0, run.attackCooldown - dt);
-    run.placeCooldown = Math.max(0, run.placeCooldown - dt);
-
-    if (info.isNight && !run.nightSeen) {
-      run.nightSeen = true;
-      run.nights += 1;
-      note(`Night ${run.nights}. The hollows are waking — stay in the light.`);
-      sound('night');
-    } else if (!info.isNight && run.nightSeen) {
-      run.nightSeen = false;
-      run.hp = Math.min(PLAYER.maxHp, run.hp + 28);
-      note('Dawn. The hollows burn away, and your wounds close a little.');
-      sound('dawn');
-    }
-
-    if (controls.slot >= 0) run.slot = controls.slot;
-    player.update(dt, controls.move, controls.jump);
-    if (player.state.impact > 0) damagePlayer(Math.min(70, (player.state.impact - 16) * 4), player.centerX());
-    if (run.mode !== MODE_PLAY) return;
-
-    const cell = cellAt(controls.mouse.x, controls.mouse.y);
-    const hollow = hollowAt(controls.mouse.x, controls.mouse.y);
-
-    if (controls.left) {
-      if (hollow) attackHollow(hollow);
-      else mineCell(cell.x, cell.y, dt);
-    } else {
-      aim.progress = 0;
-      aim.x = -1;
-    }
-    if (controls.right) placeAt(cell.x, cell.y);
-    if (controls.use) {
-      useForge();
-      controls.use = false;
-    }
-
-    // Night brings its walkers.
-    run.spawnClock -= dt;
-    if (info.isNight && hollows.list.length < 3 + Math.min(6, run.nights) && run.spawnClock <= 0) {
-      spawnNightHollow();
-      run.spawnClock = 1.6 + random() * 1.6;
-    }
-    hollows.update(dt, {
-      player,
-      isNight: info.isNight,
-      lightAt,
-      bite: (amount, h) => damagePlayer(amount, h.x + 0.4),
-    });
-
-    updateParticles(dt);
-    follow(0.16);
-  }
-
-  /** Buy a recipe by its index; true when the bag could pay for it. */
-  function craftAt(index) {
-    const recipe = RECIPES[index];
-    if (!recipe) return false;
-    if (canCraft(run.inventory, recipe)) {
-      craft(run.inventory, recipe);
-      sound('craft');
-      note(`Crafted ${itemName(Object.keys(recipe.out)[0])}.`);
-      return true;
-    }
-    note('Not enough materials for that.');
-    sound('deny');
-    return false;
-  }
-
-  function takeSounds() {
-    const out = run.sounds.slice();
-    run.sounds.length = 0;
-    return out;
-  }
-
-  function toggleCrafting(open) {
-    run.crafting = open === undefined ? !run.crafting : open;
-    if (run.crafting) sound('open');
-  }
-
-  reset();
-  return {
-    world, player, hollows, run, camera, lanterns,
-    reset, step, follow, cellAt, lightAt, craftAt, takeSounds, toggleCrafting,
-    nearForge, useForge, damagePlayer, note, spawnParticles, hollowAt,
-    info: () => cycleInfo(run.clock),
-    forgeX: () => world.state.forgeX,
   };
+
+  return game;
 }
+
+function sampleColors(keys, p) {
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const [t0, c0] = keys[i];
+    const [t1, c1] = keys[i + 1];
+    if (p >= t0 && p <= t1) {
+      const t = t1 === t0 ? 0 : (p - t0) / (t1 - t0);
+      return mixColor(c0, c1, t);
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+
+function mixColor(a, b, t) {
+  const pa = parseHex(a);
+  const pb = parseHex(b);
+  const lerp = (x, y) => Math.round(x + (y - x) * t);
+  return `rgb(${lerp(pa[0], pb[0])},${lerp(pa[1], pb[1])},${lerp(pa[2], pb[2])})`;
+}
+
+function parseHex(hex) {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function readBest() {
+  try {
+    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export { readBest, START_KIT, LAVA, STEP };

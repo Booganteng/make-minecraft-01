@@ -1,73 +1,57 @@
-// The bag and the workbench: what the keeper carries, how much of each thing, and which recipes the
-// carried goods can pay for. No drawing and no time passes here.
-import { BLOCKS, HOTBAR, ITEM_COLORS, ITEM_NAMES, RECIPES } from './config.js';
+// Crafting checks and payouts. A recipe is available when the bag holds its cost and the
+// player stands near the station it needs (a crafting table or a furnace). The same list drives
+// the crafting panel, so every row is either craftable or tells you exactly what is missing.
+import { RECIPES } from './config.js';
 
-/** Block id by inventory key, so a placeable key can be written into the grid. */
-export const BLOCK_BY_KEY = {};
-BLOCKS.forEach((block, id) => {
-  if (block.key !== 'air') BLOCK_BY_KEY[block.key] = id;
-});
-
-const NAMES = {};
-BLOCKS.forEach((block) => {
-  if (block.key !== 'air') NAMES[block.key] = block.name;
-});
-Object.assign(NAMES, ITEM_NAMES);
-
-export function itemName(key) {
-  return NAMES[key] ?? key;
+export function stationNear(game, station) {
+  const px = game.player.x + game.player.w / 2;
+  const py = game.player.y + game.player.h / 2;
+  const cx = Math.floor(px);
+  const cy = Math.floor(py);
+  for (let x = cx - 4; x <= cx + 4; x += 1) {
+    for (let y = cy - 3; y <= cy + 3; y += 1) {
+      const key = game.world.get(x, y);
+      const name = game.blockName(key);
+      if (station === 'table' && name === 'Crafting Table') return true;
+      if (station === 'furnace' && name === 'Furnace') return true;
+    }
+  }
+  return false;
 }
 
-export function itemColor(key) {
-  const id = BLOCK_BY_KEY[key];
-  if (id !== undefined) return BLOCKS[id].color;
-  return ITEM_COLORS[key] ?? '#ffffff';
+export function missingFor(game, recipe) {
+  const missing = [];
+  for (const [key, n] of Object.entries(recipe.needs)) {
+    const have = game.inventory.count(key);
+    if (have < n) missing.push({ key, need: n, have });
+  }
+  return missing;
 }
 
-export function createInventory(initial = {}) {
-  const counts = {};
-  for (const [key, value] of Object.entries(initial)) if (value > 0) counts[key] = value;
-  return counts;
+export function recipeState(game, recipe) {
+  const missing = missingFor(game, recipe);
+  const station = recipe.station ? stationNear(game, recipe.station) : true;
+  return { missing, station, available: missing.length === 0 && station };
 }
 
-export function countOf(inv, key) {
-  return inv[key] ?? 0;
-}
-
-export function addTo(inv, key, amount = 1) {
-  if (!key || amount <= 0) return;
-  inv[key] = (inv[key] ?? 0) + amount;
-}
-
-export function takeFrom(inv, key, amount = 1) {
-  if (amount <= 0) return true;
-  if ((inv[key] ?? 0) < amount) return false;
-  inv[key] -= amount;
-  if (inv[key] <= 0) delete inv[key];
+export function craft(game, recipe) {
+  const state = recipeState(game, recipe);
+  if (!state.available) {
+    if (!state.station) game.note(`Needs a ${recipe.station === 'furnace' ? 'furnace' : 'crafting table'} nearby.`);
+    else {
+      const m = state.missing[0];
+      game.note(`Need ${m.need - m.have} more ${game.itemName(m.key)}.`);
+    }
+    game.sound('deny');
+    return false;
+  }
+  for (const [key, n] of Object.entries(recipe.needs)) game.inventory.take(key, n);
+  for (const [key, n] of Object.entries(recipe.out)) game.inventory.add(key, n);
+  game.sound('craft');
+  game.note(`Crafted ${Object.entries(recipe.out).map(([k, n]) => `${game.itemName(k)}${n > 1 ? ` x${n}` : ''}`).join(', ')}.`);
   return true;
 }
 
-/** Whether a recipe can be paid for right now. */
-export function canCraft(inv, recipe) {
-  return Object.entries(recipe.needs).every(([key, amount]) => countOf(inv, key) >= amount);
+export function recipesForPanel() {
+  return RECIPES;
 }
-
-/** Pay a recipe and put its goods in the bag; false when the bag is short. */
-export function craft(inv, recipe) {
-  if (!canCraft(inv, recipe)) return false;
-  for (const [key, amount] of Object.entries(recipe.needs)) takeFrom(inv, key, amount);
-  for (const [key, amount] of Object.entries(recipe.out)) addTo(inv, key, amount);
-  return true;
-}
-
-/** The tool the keeper can act with: the best blade or pick they carry, else nothing. */
-export function hasTool(inv, tool) {
-  return countOf(inv, tool) > 0 && tool !== '';
-}
-
-/** The hotbar key at a slot index, skipping kinds the bag is empty of is left to the HUD. */
-export function slotKey(slot) {
-  return HOTBAR[slot] ?? HOTBAR[0];
-}
-
-export { RECIPES };

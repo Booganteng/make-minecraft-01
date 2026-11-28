@@ -2,22 +2,22 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Duskhollow: a side-on voxel sandbox. Mine, build, craft and hold your lantern light against the hollows until the Sunforge is relit.">
-<meta name="theme-color" content="#070a14">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="description" content="BLOCKBOUND — a side-on block sandbox. Mine, craft, farm, build and survive the night. Build Anything. Explore Everything. Survive Together.">
+<meta name="theme-color" content="#0b1020">
 <meta name="color-scheme" content="dark">
-<title>Duskhollow — a voxel world, cut open across</title>
+<title>BLOCKBOUND — Build Anything. Explore Everything. Survive Together.</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #070a14; }
-  body { display: grid; place-items: center; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #080b14; }
+  body { display: grid; place-items: center; touch-action: none; }
   #game {
-    width: 100vw; height: 100vh;
-    max-width: 100vw; max-height: 100vh;
-    object-fit: contain;
     display: block;
     touch-action: none;
     cursor: crosshair;
     background: #0b1020;
+    max-width: 100vw;
+    max-height: 100vh;
+    image-rendering: pixelated;
   }
   #game:focus-visible { outline: 2px solid #ffd36e; outline-offset: -2px; }
   .fallback {
@@ -28,9 +28,9 @@
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="720" tabindex="0" aria-label="Duskhollow: a side-view voxel sandbox. Mine blocks, build, craft, and defend your lantern light from the hollows until the Sunforge is relit."></canvas>
+<canvas id="game" width="1280" height="720" tabindex="0" aria-label="BLOCKBOUND: a side-on block sandbox. Walk with the on-screen stick or A and D, jump, hold mine to dig, build to place blocks, craft tools, farm, and survive the night."></canvas>
 <noscript>
-  <p class="fallback"><strong>Duskhollow</strong> is a playable voxel sandbox that needs JavaScript. Enable it in your browser, then reload this page to mine, build and relight the Sunforge.</p>
+  <p class="fallback"><strong>BLOCKBOUND</strong> is a playable block sandbox that needs JavaScript. Enable it in your browser, then reload this page to mine, build and survive.</p>
 </noscript>
 <script type="module" src="./src/main.js"></script>
 </body>
